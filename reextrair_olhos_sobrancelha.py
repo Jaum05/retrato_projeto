@@ -182,11 +182,10 @@ def extrair_sobrancelhas_juntas(img_bgr, landmarks):
     bw = xmax - xmin
     bh = ymax - ymin
 
-    # Margem horizontal pequena, vertical bem controlada
-    # Sobe pouco acima da sobrancelha, desce pouco abaixo
+    # Margem horizontal pequena, vertical muito controlada
     mx    = int(bw * 0.08)
-    my_up = int(bh * 1.2)    # margem acima (pega testa)
-    my_dn = int(bh * 0.8)    # margem abaixo (não chega nos olhos)
+    my_up = int(bh * 1.0)    # sobe para pegar sobrancelha inteira
+    my_dn = int(bh * 0.3)    # desce muito pouco — não chega nos olhos
 
     x1 = max(0, xmin - mx)
     y1 = max(0, ymin - my_up)

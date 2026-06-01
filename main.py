@@ -47,6 +47,77 @@ FATORES_ESCALA = {
 }
 
 # ─────────────────────────────────────────
+# COLOR TRANSFER
+# ─────────────────────────────────────────
+
+def color_transfer(componente_pil, rosto_pil):
+    """
+    Ajusta o tom de cor do componente para combinar com o rosto base.
+    Usa transferência de estatísticas LAB (Reinhard et al.).
+    Preserva o canal alpha original do componente.
+    """
+    # Separa alpha do componente
+    comp_rgba = componente_pil.convert("RGBA")
+    r, g, b, alpha = comp_rgba.split()
+    comp_rgb  = Image.merge("RGB", (r, g, b))
+
+    # Pega só pixels visíveis do rosto base (ignora transparência)
+    rosto_rgb = rosto_pil.convert("RGB")
+
+    # Converte para LAB via numpy/cv2
+    comp_bgr  = cv2.cvtColor(np.array(comp_rgb),  cv2.COLOR_RGB2BGR)
+    rosto_bgr = cv2.cvtColor(np.array(rosto_rgb), cv2.COLOR_RGB2BGR)
+
+    comp_lab  = cv2.cvtColor(comp_bgr,  cv2.COLOR_BGR2LAB).astype(np.float32)
+    rosto_lab = cv2.cvtColor(rosto_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    # Usa alpha do componente para calcular estatísticas só nos pixels visíveis
+    alpha_np = np.array(alpha).astype(np.float32) / 255.0
+    mascara  = alpha_np > 0.1   # pixels com alguma opacidade
+
+    if mascara.sum() < 10:
+        return componente_pil   # fallback: retorna original
+
+    resultado = comp_lab.copy()
+
+    for canal in range(3):
+        # Estatísticas do componente (só pixels visíveis)
+        pixels_comp  = comp_lab[:, :, canal][mascara]
+        mean_comp    = pixels_comp.mean()
+        std_comp     = pixels_comp.std() + 1e-6
+
+        # Estatísticas do rosto base (região central — área de pele)
+        h, w         = rosto_lab.shape[:2]
+        cx, cy       = w // 2, h // 2
+        margem_x     = w // 4
+        margem_y     = h // 4
+        regiao_rosto = rosto_lab[cy-margem_y:cy+margem_y,
+                                  cx-margem_x:cx+margem_x, canal]
+        mean_rosto   = regiao_rosto.mean()
+        std_rosto    = regiao_rosto.std() + 1e-6
+
+        # Transfere estatísticas
+        resultado[:, :, canal] = (
+            (comp_lab[:, :, canal] - mean_comp) *
+            (std_rosto / std_comp) + mean_rosto
+        )
+
+    # Clip para range válido LAB
+    resultado[:, :, 0] = np.clip(resultado[:, :, 0], 0,   255)
+    resultado[:, :, 1] = np.clip(resultado[:, :, 1], 0,   255)
+    resultado[:, :, 2] = np.clip(resultado[:, :, 2], 0,   255)
+
+    # Converte de volta para RGB
+    resultado_bgr = cv2.cvtColor(resultado.astype(np.uint8), cv2.COLOR_LAB2BGR)
+    resultado_rgb = cv2.cvtColor(resultado_bgr, cv2.COLOR_BGR2RGB)
+    resultado_pil = Image.fromarray(resultado_rgb, "RGB").convert("RGBA")
+
+    # Restaura alpha original
+    resultado_pil.putalpha(alpha)
+    return resultado_pil
+
+
+# ─────────────────────────────────────────
 # MEDIAPIPE
 # ─────────────────────────────────────────
 
@@ -649,6 +720,13 @@ class RetratoFalado:
             larg = max(20, larg)
             alt  = max(20, alt)
             img  = img.resize((larg, alt), Image.LANCZOS)
+
+            # Aplica color transfer se houver rosto base carregado
+            if self.canvas._rosto_pil is not None:
+                try:
+                    img = color_transfer(img, self.canvas._rosto_pil)
+                except Exception:
+                    pass  # fallback silencioso: usa componente original
 
             x, y = self._posicao_inicial(parte, larg, alt, dist)
             self.canvas.adicionar_item(parte, img, x, y)
