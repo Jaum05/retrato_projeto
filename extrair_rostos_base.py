@@ -1,16 +1,4 @@
-"""
-extrair_rostos_base.py
-=======================
-Extrai o oval do rosto (só a pele) dos rostos do 100k-faces.
-Remove: cabelo, fundo, olhos, sobrancelhas, nariz e boca.
-Resultado: rosto "neutro" para servir de base na montagem.
 
-Como usar:
-    py -3.11 extrair_rostos_base.py
-
-Resultado:
-    faces/masculino/ e faces/feminino/ com os rostos base PNG transparentes.
-"""
 
 import os
 import glob
