@@ -47,6 +47,77 @@ FATORES_ESCALA = {
 }
 
 # ─────────────────────────────────────────
+# COLOR TRANSFER
+# ─────────────────────────────────────────
+
+def color_transfer(componente_pil, rosto_pil):
+    """
+    Ajusta o tom de cor do componente para combinar com o rosto base.
+    Usa transferência de estatísticas LAB (Reinhard et al.).
+    Preserva o canal alpha original do componente.
+    """
+    # Separa alpha do componente
+    comp_rgba = componente_pil.convert("RGBA")
+    r, g, b, alpha = comp_rgba.split()
+    comp_rgb  = Image.merge("RGB", (r, g, b))
+
+    # Pega só pixels visíveis do rosto base (ignora transparência)
+    rosto_rgb = rosto_pil.convert("RGB")
+
+    # Converte para LAB via numpy/cv2
+    comp_bgr  = cv2.cvtColor(np.array(comp_rgb),  cv2.COLOR_RGB2BGR)
+    rosto_bgr = cv2.cvtColor(np.array(rosto_rgb), cv2.COLOR_RGB2BGR)
+
+    comp_lab  = cv2.cvtColor(comp_bgr,  cv2.COLOR_BGR2LAB).astype(np.float32)
+    rosto_lab = cv2.cvtColor(rosto_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    # Usa alpha do componente para calcular estatísticas só nos pixels visíveis
+    alpha_np = np.array(alpha).astype(np.float32) / 255.0
+    mascara  = alpha_np > 0.1   # pixels com alguma opacidade
+
+    if mascara.sum() < 10:
+        return componente_pil   # fallback: retorna original
+
+    resultado = comp_lab.copy()
+
+    for canal in range(3):
+        # Estatísticas do componente (só pixels visíveis)
+        pixels_comp  = comp_lab[:, :, canal][mascara]
+        mean_comp    = pixels_comp.mean()
+        std_comp     = pixels_comp.std() + 1e-6
+
+        # Estatísticas do rosto base (região central — área de pele)
+        h, w         = rosto_lab.shape[:2]
+        cx, cy       = w // 2, h // 2
+        margem_x     = w // 4
+        margem_y     = h // 4
+        regiao_rosto = rosto_lab[cy-margem_y:cy+margem_y,
+                                  cx-margem_x:cx+margem_x, canal]
+        mean_rosto   = regiao_rosto.mean()
+        std_rosto    = regiao_rosto.std() + 1e-6
+
+        # Transfere estatísticas
+        resultado[:, :, canal] = (
+            (comp_lab[:, :, canal] - mean_comp) *
+            (std_rosto / std_comp) + mean_rosto
+        )
+
+    # Clip para range válido LAB
+    resultado[:, :, 0] = np.clip(resultado[:, :, 0], 0,   255)
+    resultado[:, :, 1] = np.clip(resultado[:, :, 1], 0,   255)
+    resultado[:, :, 2] = np.clip(resultado[:, :, 2], 0,   255)
+
+    # Converte de volta para RGB
+    resultado_bgr = cv2.cvtColor(resultado.astype(np.uint8), cv2.COLOR_LAB2BGR)
+    resultado_rgb = cv2.cvtColor(resultado_bgr, cv2.COLOR_BGR2RGB)
+    resultado_pil = Image.fromarray(resultado_rgb, "RGB").convert("RGBA")
+
+    # Restaura alpha original
+    resultado_pil.putalpha(alpha)
+    return resultado_pil
+
+
+# ─────────────────────────────────────────
 # MEDIAPIPE
 # ─────────────────────────────────────────
 
@@ -421,7 +492,7 @@ class RetratoFalado:
         self.root    = root
         self.root.title("Retrato Falado")
         self.root.configure(bg="#0f172a")
-        self.root.resizable(False, False)
+        self.root.resizable(True, True)
 
         self.genero  = tk.StringVar(value="masculino")
         self.banco   = {}
@@ -520,7 +591,7 @@ class RetratoFalado:
 
         # ── Botões
         frame_btns = tk.Frame(self.root, bg="#0f172a")
-        frame_btns.pack(pady=12)
+        frame_btns.pack(pady=6)
 
         botoes = [
             ("🖼  Gerar Retrato",    self._gerar,   "#3b82f6"),
@@ -530,13 +601,13 @@ class RetratoFalado:
         ]
         for texto, cmd, cor in botoes:
             tk.Button(
-                frame_btns, text=texto, command=cmd,
-                bg=cor, fg="white",
-                font=("Segoe UI", 10, "bold"),
-                relief="flat", padx=14, pady=7,
-                cursor="hand2",
-                activebackground=cor, activeforeground="white"
-            ).pack(side="left", padx=5)
+        frame_btns, text=texto, command=cmd,
+        bg=cor, fg="white",
+        font=("Segoe UI", 13, "bold"),
+        relief="flat", padx=20, pady=12,
+        cursor="hand2",
+        activebackground=cor, activeforeground="white"
+    ).pack(side="left", padx=8)
 
     # ─── Carregar gênero ─────────────────
 
@@ -650,6 +721,13 @@ class RetratoFalado:
             alt  = max(20, alt)
             img  = img.resize((larg, alt), Image.LANCZOS)
 
+            # Aplica color transfer se houver rosto base carregado
+            if self.canvas._rosto_pil is not None:
+                try:
+                    img = color_transfer(img, self.canvas._rosto_pil)
+                except Exception:
+                    pass  # fallback silencioso: usa componente original
+
             x, y = self._posicao_inicial(parte, larg, alt, dist)
             self.canvas.adicionar_item(parte, img, x, y)
 
@@ -750,77 +828,96 @@ class RetratoFalado:
         try:
             from reconhecimento import buscar_similares, carregar_database
         except ImportError:
-            messagebox.showerror("Erro",
-                                 "reconhecimento.py não encontrado.\n"
-                                 "Crie o arquivo antes de usar esta função.")
+            messagebox.showerror(
+                "Erro",
+                "reconhecimento.py não encontrado.\n"
+                "Coloque o arquivo na mesma pasta que main.py."
+            )
             return
-
+ 
         retrato = self.canvas.exportar()
-
+ 
         if not hasattr(self, "_reconhecedor"):
-            messagebox.showinfo("Aguarde",
-                                "Carregando base de dados...\nIsso pode levar alguns segundos.")
-            self._reconhecedor, self._nomes_db = carregar_database()
-
-        top5 = buscar_similares(retrato, self._reconhecedor, self._nomes_db)
+            messagebox.showinfo(
+                "Aguarde",
+                "Carregando base de dados LFW...\nIsso pode levar alguns segundos."
+            )
+            # carregar_database() agora retorna 3 valores
+            self._reconhecedor, self._nomes_db, self._fotos_db = carregar_database()
+ 
+        top5 = buscar_similares(
+            retrato,
+            self._reconhecedor,
+            self._nomes_db,
+            self._fotos_db,
+        )
         self._exibir_ranking(top5)
-
     def _exibir_ranking(self, top5):
+        """
+        top5: lista de dicts com chaves "nome", "similaridade", "foto"
+        """
         win = tk.Toplevel(self.root)
         win.title("Suspeitos Encontrados")
         win.configure(bg="#0f172a")
         win.resizable(False, False)
-
+ 
         tk.Label(
-            win, text="🔍  Top 5 Suspeitos Mais Parecidos",
+            win,
+            text="🔍  Top 5 Suspeitos Mais Parecidos",
             font=("Segoe UI", 13, "bold"),
-            bg="#0f172a", fg="white"
+            bg="#0f172a", fg="white",
         ).pack(pady=(16, 8))
-
-        lfw_dir = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            "lfw-deepfunneled", "lfw-deepfunneled"
-        )
-
-        for i, (nome, sim) in enumerate(top5):
+ 
+        for i, resultado in enumerate(top5):
+            nome = resultado["nome"]
+            sim  = resultado["similaridade"]
+            foto = resultado.get("foto")          # caminho direto da LFW
+ 
             frame = tk.Frame(win, bg="#1e293b")
             frame.pack(fill="x", padx=20, pady=4)
-
-            # Foto
-            fotos = glob.glob(os.path.join(lfw_dir, nome, "*.jpg"))
-            if fotos:
+ 
+            # ── Foto da pessoa
+            if foto and os.path.exists(foto):
                 try:
-                    img   = Image.open(fotos[0]).resize((56, 56))
+                    img   = Image.open(foto).resize((56, 56), Image.LANCZOS)
                     photo = ImageTk.PhotoImage(img)
                     lbl   = tk.Label(frame, image=photo, bg="#1e293b")
-                    lbl.image = photo
+                    lbl.image = photo          # evita garbage collection
                     lbl.pack(side="left", padx=10, pady=8)
                 except Exception:
                     pass
-
-            # Rank + nome
+            else:
+                # placeholder cinza se não houver foto
+                tk.Label(
+                    frame, text="👤", font=("Segoe UI", 24),
+                    bg="#1e293b", fg="#334155", width=3
+                ).pack(side="left", padx=10, pady=8)
+ 
+            # ── Nome (underscores → espaços)
+            nome_display = nome.replace("_", " ")
             tk.Label(
                 frame,
-                text=f"#{i+1}  {nome.replace('_', ' ')}",
+                text=f"#{i+1}  {nome_display}",
                 font=("Segoe UI", 11, "bold"),
-                bg="#1e293b", fg="white"
+                bg="#1e293b", fg="white",
             ).pack(side="left", padx=8)
-
-            # Barra de similaridade
-            cor = "#10b981" if sim >= 50 else "#f59e0b" if sim >= 30 else "#ef4444"
+ 
+            # ── Porcentagem de similaridade
+            cor = "#10b981" if sim >= 60 else "#f59e0b" if sim >= 30 else "#ef4444"
             tk.Label(
                 frame,
                 text=f"{sim:.1f}%",
                 font=("Segoe UI", 12, "bold"),
-                bg="#1e293b", fg=cor
+                bg="#1e293b", fg=cor,
             ).pack(side="right", padx=16)
-
+ 
         tk.Button(
-            win, text="Fechar",
+            win,
+            text="Fechar",
             command=win.destroy,
             bg="#334155", fg="white",
             font=("Segoe UI", 10),
-            relief="flat", padx=12, pady=5, cursor="hand2"
+            relief="flat", padx=12, pady=5, cursor="hand2",
         ).pack(pady=(8, 16))
 
     def _limpar(self):
@@ -829,14 +926,13 @@ class RetratoFalado:
         self._composicao_atual = None
         for painel in self.paineis.values():
             painel.resetar()
-
 # ─────────────────────────────────────────
 # EXECUÇÃO
 # ─────────────────────────────────────────
 
 if __name__ == "__main__":
     root = tk.Tk()
-    root.geometry("980x780")
+    root.geometry("1280x900")
     app = RetratoFalado(root)
     root.mainloop()
     face_mesh.close()
