@@ -56,37 +56,30 @@ def color_transfer(componente_pil, rosto_pil):
     Usa transferência de estatísticas LAB (Reinhard et al.).
     Preserva o canal alpha original do componente.
     """
-    # Separa alpha do componente
     comp_rgba = componente_pil.convert("RGBA")
     r, g, b, alpha = comp_rgba.split()
     comp_rgb  = Image.merge("RGB", (r, g, b))
-
-    # Pega só pixels visíveis do rosto base (ignora transparência)
     rosto_rgb = rosto_pil.convert("RGB")
 
-    # Converte para LAB via numpy/cv2
     comp_bgr  = cv2.cvtColor(np.array(comp_rgb),  cv2.COLOR_RGB2BGR)
     rosto_bgr = cv2.cvtColor(np.array(rosto_rgb), cv2.COLOR_RGB2BGR)
 
     comp_lab  = cv2.cvtColor(comp_bgr,  cv2.COLOR_BGR2LAB).astype(np.float32)
     rosto_lab = cv2.cvtColor(rosto_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
 
-    # Usa alpha do componente para calcular estatísticas só nos pixels visíveis
     alpha_np = np.array(alpha).astype(np.float32) / 255.0
-    mascara  = alpha_np > 0.1   # pixels com alguma opacidade
+    mascara  = alpha_np > 0.1
 
     if mascara.sum() < 10:
-        return componente_pil   # fallback: retorna original
+        return componente_pil
 
     resultado = comp_lab.copy()
 
     for canal in range(3):
-        # Estatísticas do componente (só pixels visíveis)
         pixels_comp  = comp_lab[:, :, canal][mascara]
         mean_comp    = pixels_comp.mean()
         std_comp     = pixels_comp.std() + 1e-6
 
-        # Estatísticas do rosto base (região central — área de pele)
         h, w         = rosto_lab.shape[:2]
         cx, cy       = w // 2, h // 2
         margem_x     = w // 4
@@ -96,25 +89,49 @@ def color_transfer(componente_pil, rosto_pil):
         mean_rosto   = regiao_rosto.mean()
         std_rosto    = regiao_rosto.std() + 1e-6
 
-        # Transfere estatísticas
         resultado[:, :, canal] = (
             (comp_lab[:, :, canal] - mean_comp) *
             (std_rosto / std_comp) + mean_rosto
         )
 
-    # Clip para range válido LAB
-    resultado[:, :, 0] = np.clip(resultado[:, :, 0], 0,   255)
-    resultado[:, :, 1] = np.clip(resultado[:, :, 1], 0,   255)
-    resultado[:, :, 2] = np.clip(resultado[:, :, 2], 0,   255)
+    resultado[:, :, 0] = np.clip(resultado[:, :, 0], 0, 255)
+    resultado[:, :, 1] = np.clip(resultado[:, :, 1], 0, 255)
+    resultado[:, :, 2] = np.clip(resultado[:, :, 2], 0, 255)
 
-    # Converte de volta para RGB
     resultado_bgr = cv2.cvtColor(resultado.astype(np.uint8), cv2.COLOR_LAB2BGR)
     resultado_rgb = cv2.cvtColor(resultado_bgr, cv2.COLOR_BGR2RGB)
     resultado_pil = Image.fromarray(resultado_rgb, "RGB").convert("RGBA")
-
-    # Restaura alpha original
     resultado_pil.putalpha(alpha)
     return resultado_pil
+
+
+# ─────────────────────────────────────────
+# FUSÃO DE CAMADAS — FEATHER DE BORDAS
+# ─────────────────────────────────────────
+
+def feather_bordas(img_pil, raio=6):
+    """
+    Suaviza as bordas do canal alpha do componente (feathering).
+    Reduz descontinuidades visuais na fusão de camadas entre
+    componentes de origens diferentes.
+    Etapa 2 do projeto: fusão de camadas.
+    """
+    img = img_pil.convert("RGBA")
+    r, g, b, alpha = img.split()
+
+    alpha_np = np.array(alpha, dtype=np.float32)
+
+    # Erosão suave: recua ligeiramente a borda visível
+    kernel   = np.ones((raio, raio), np.uint8)
+    alpha_er = cv2.erode(alpha_np, kernel, iterations=1)
+
+    # Gaussian blur: cria gradiente suave na transição
+    ksize      = raio * 2 + 1
+    alpha_blur = cv2.GaussianBlur(alpha_er, (ksize, ksize), raio / 2)
+
+    alpha_blur = np.clip(alpha_blur, 0, 255).astype(np.uint8)
+    img.putalpha(Image.fromarray(alpha_blur))
+    return img
 
 
 # ─────────────────────────────────────────
@@ -166,7 +183,6 @@ def carregar_banco(genero):
     """Carrega todos os caminhos de imagens por parte."""
     base = os.path.dirname(os.path.abspath(__file__))
     banco = {}
-    # Rostos: usa faces/genero (rostos base extraídos sem cabelo/detalhes)
     banco["rosto"] = listar_imagens(os.path.join(base, "faces", genero))
     for parte in ["cabelo", "sobrancelha", "olhos", "nariz", "boca"]:
         banco[parte] = listar_imagens(
@@ -343,7 +359,7 @@ class CanvasRetrato(tk.Canvas):
         self.delete("all")
 
     def exportar(self):
-        comp = Image.new("RGBA", (CANVAS_W, CANVAS_H), (255, 255, 255, 255))
+        comp = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
         if self._rosto_pil:
             rosto = self._rosto_pil.convert("RGBA")
             comp.paste(rosto, (0, 0), rosto)
@@ -351,7 +367,6 @@ class CanvasRetrato(tk.Canvas):
             if parte in self.itens:
                 img, x, y = self.itens[parte].exportar()
                 img = img.convert("RGBA")
-                # Clip para não sair fora do canvas
                 x, y = int(x), int(y)
                 comp.paste(img, (x, y), img)
         return comp
@@ -371,17 +386,15 @@ class PainelParte(tk.Frame):
         self.parte      = parte
         self.imagens    = imagens
         self.on_change  = on_change_cb
-        self.idx        = -1   # -1 = nenhum selecionado
+        self.idx        = -1
         self._photo     = None
 
-        # Nome da parte
         tk.Label(
             self, text=NOMES_DISPLAY[parte],
             bg="#1e293b", fg="#94a3b8",
             font=("Segoe UI", 9, "bold"), width=12, anchor="w"
         ).grid(row=0, column=0, padx=(8, 4), pady=6)
 
-        # Botão ←
         self._btn_prev = tk.Button(
             self, text="◀", command=self._anterior,
             bg="#334155", fg="white", font=("Segoe UI", 11, "bold"),
@@ -390,7 +403,6 @@ class PainelParte(tk.Frame):
         )
         self._btn_prev.grid(row=0, column=1, padx=2)
 
-        # Preview
         self._preview_frame = tk.Frame(
             self, width=self.PREVIEW_W, height=self.PREVIEW_H,
             bg="#0f172a", highlightthickness=1,
@@ -406,7 +418,6 @@ class PainelParte(tk.Frame):
         )
         self._preview_lbl.place(relx=0.5, rely=0.5, anchor="center")
 
-        # Botão →
         self._btn_next = tk.Button(
             self, text="▶", command=self._proximo,
             bg="#334155", fg="white", font=("Segoe UI", 11, "bold"),
@@ -415,7 +426,6 @@ class PainelParte(tk.Frame):
         )
         self._btn_next.grid(row=0, column=3, padx=2)
 
-        # Contador
         self._contador = tk.Label(
             self, text=f"—/{len(imagens)}",
             bg="#1e293b", fg="#64748b",
@@ -423,7 +433,6 @@ class PainelParte(tk.Frame):
         )
         self._contador.grid(row=0, column=4, padx=(4, 8))
 
-        # Botão X (remover)
         tk.Button(
             self, text="✕", command=self._remover,
             bg="#1e293b", fg="#64748b", font=("Segoe UI", 9),
@@ -459,14 +468,13 @@ class PainelParte(tk.Frame):
         caminho = self.imagens[self.idx]
         try:
             img = Image.open(caminho).convert("RGBA")
-            # Preview com fundo xadrez para mostrar transparência
             fundo = Image.new("RGBA", img.size, (30, 41, 59, 255))
             fundo.paste(img, mask=img)
             fundo.thumbnail((self.PREVIEW_W, self.PREVIEW_H), Image.LANCZOS)
             self._photo = ImageTk.PhotoImage(fundo)
             self._preview_lbl.config(image=self._photo, text="")
             self._preview_lbl.image = self._photo
-        except Exception as e:
+        except Exception:
             self._preview_lbl.config(image="", text="Erro")
 
         self._contador.config(text=f"{self.idx + 1}/{len(self.imagens)}")
@@ -506,7 +514,6 @@ class RetratoFalado:
     # ─── UI ──────────────────────────────
 
     def _build_ui(self):
-        # ── Título
         tk.Label(
             self.root, text="Retrato Falado",
             font=("Segoe UI", 16, "bold"),
@@ -520,7 +527,6 @@ class RetratoFalado:
             bg="#0f172a", fg="#475569"
         ).pack(pady=(0, 10))
 
-        # ── Gênero
         frame_genero = tk.Frame(self.root, bg="#0f172a")
         frame_genero.pack()
         tk.Label(frame_genero, text="Gênero:",
@@ -537,11 +543,9 @@ class RetratoFalado:
                 font=("Segoe UI", 10)
             ).pack(side="left", padx=10)
 
-        # ── Corpo principal
         frame_corpo = tk.Frame(self.root, bg="#0f172a")
         frame_corpo.pack(fill="both", expand=True, padx=16, pady=10)
 
-        # ── Painel esquerdo: controles
         frame_esq = tk.Frame(frame_corpo, bg="#0f172a")
         frame_esq.pack(side="left", fill="y", padx=(0, 16))
 
@@ -551,17 +555,13 @@ class RetratoFalado:
             font=("Segoe UI", 8, "bold")
         ).pack(anchor="w", padx=8, pady=(0, 4))
 
-        # Separador
         tk.Frame(frame_esq, bg="#1e293b", height=1).pack(fill="x")
 
-        # Painéis por parte
         self.frame_paineis = tk.Frame(frame_esq, bg="#0f172a")
         self.frame_paineis.pack(fill="x")
 
-        # Separador
         tk.Frame(frame_esq, bg="#1e293b", height=1).pack(fill="x", pady=(4, 8))
 
-        # Dica de uso
         tk.Label(
             frame_esq,
             text="◀ ▶  Navegue entre opções\n✕  Remove o componente\nArraste no canvas para ajustar\n↘ Handle azul para redimensionar",
@@ -569,7 +569,6 @@ class RetratoFalado:
             font=("Segoe UI", 8), justify="left"
         ).pack(anchor="w", padx=10, pady=(0, 10))
 
-        # ── Painel direito: canvas
         frame_dir = tk.Frame(frame_corpo, bg="#0f172a")
         frame_dir.pack(side="left")
 
@@ -589,30 +588,28 @@ class RetratoFalado:
             font=("Segoe UI", 8)
         ).pack(pady=(4, 0))
 
-        # ── Botões
         frame_btns = tk.Frame(self.root, bg="#0f172a")
         frame_btns.pack(pady=6)
 
         botoes = [
-            ("🖼  Gerar Retrato",    self._gerar,   "#3b82f6"),
-            ("💾 Salvar",            self._salvar,  "#10b981"),
-            ("🔍 Buscar Suspeitos",  self._buscar,  "#8b5cf6"),
-            ("🗑  Limpar Tudo",       self._limpar,  "#ef4444"),
+            ("🖼  Gerar Retrato",   self._gerar,  "#3b82f6"),
+            ("💾 Salvar",           self._salvar, "#10b981"),
+            ("🔍 Buscar Suspeitos", self._buscar, "#8b5cf6"),
+            ("🗑  Limpar Tudo",      self._limpar, "#ef4444"),
         ]
         for texto, cmd, cor in botoes:
             tk.Button(
-        frame_btns, text=texto, command=cmd,
-        bg=cor, fg="white",
-        font=("Segoe UI", 13, "bold"),
-        relief="flat", padx=20, pady=12,
-        cursor="hand2",
-        activebackground=cor, activeforeground="white"
-    ).pack(side="left", padx=8)
+                frame_btns, text=texto, command=cmd,
+                bg=cor, fg="white",
+                font=("Segoe UI", 13, "bold"),
+                relief="flat", padx=20, pady=12,
+                cursor="hand2",
+                activebackground=cor, activeforeground="white"
+            ).pack(side="left", padx=8)
 
     # ─── Carregar gênero ─────────────────
 
     def _carregar_genero(self):
-        # Limpa painéis antigos
         for w in self.frame_paineis.winfo_children():
             w.destroy()
         self.paineis.clear()
@@ -621,7 +618,6 @@ class RetratoFalado:
 
         self.banco = carregar_banco(self.genero.get())
 
-        # Linha separadora entre partes
         for parte in PARTES_ORDEM:
             painel = PainelParte(
                 self.frame_paineis,
@@ -631,17 +627,14 @@ class RetratoFalado:
             )
             painel.pack(fill="x", pady=1)
             self.paineis[parte] = painel
-
-            # Linha divisória sutil
             tk.Frame(self.frame_paineis, bg="#1e293b", height=1).pack(fill="x")
 
     # ─── Callback ao mudar componente ────
 
     def _on_componente_change(self, parte, caminho):
         if caminho is None:
-            self.canvas.remover_item(parte if parte != "rosto" else "rosto")
+            self.canvas.remover_item(parte)
             return
-
         if parte == "rosto":
             self._carregar_rosto(caminho)
         else:
@@ -652,7 +645,6 @@ class RetratoFalado:
             rosto = Image.open(caminho).convert("RGBA")
             rosto = rosto.resize((CANVAS_W, CANVAS_H), Image.LANCZOS)
 
-            # Tenta ler landmarks do JSON salvo pelo extrair_rostos_base.py
             import json
             json_path = os.path.splitext(caminho)[0] + "_landmarks.json"
             if os.path.exists(json_path):
@@ -666,10 +658,7 @@ class RetratoFalado:
                     k: (int(v[0] * sx), int(v[1] * sy))
                     for k, v in lm["pontos"].items()
                 }
-                print(f"[DEBUG] JSON lido: {json_path}")
-                print(f"[DEBUG] Pontos escalados: {self._pontos}")
             else:
-                # Fallback: detecta na imagem original da pasta rostos_100k
                 nome_arquivo = os.path.basename(caminho)
                 orig_path    = os.path.join(
                     os.path.dirname(os.path.abspath(__file__)),
@@ -685,7 +674,6 @@ class RetratoFalado:
 
             self.canvas.definir_rosto(rosto)
 
-            # Reposiciona componentes já colocados
             for parte in ["cabelo", "sobrancelha", "olhos", "nariz", "boca"]:
                 cam = self.paineis[parte].caminho_atual()
                 if cam:
@@ -697,13 +685,11 @@ class RetratoFalado:
         try:
             img = Image.open(caminho).convert("RGBA")
 
-            # Recorta área visível (remove bordas totalmente transparentes)
             bbox = img.getbbox()
             if bbox:
                 img = img.crop(bbox)
 
-            # Calcula tamanho baseado na distância entre olhos
-            dist = 140  # padrão se não houver landmarks
+            dist = 140
             if self._pontos:
                 dist = abs(self._pontos["olho_dir"][0] -
                            self._pontos["olho_esq"][0])
@@ -721,12 +707,18 @@ class RetratoFalado:
             alt  = max(20, alt)
             img  = img.resize((larg, alt), Image.LANCZOS)
 
-            # Aplica color transfer se houver rosto base carregado
+            # Color transfer
             if self.canvas._rosto_pil is not None:
                 try:
                     img = color_transfer(img, self.canvas._rosto_pil)
                 except Exception:
-                    pass  # fallback silencioso: usa componente original
+                    pass
+
+            # Fusão de camadas: feathering nas bordas
+            try:
+                img = feather_bordas(img, raio=5)
+            except Exception:
+                pass
 
             x, y = self._posicao_inicial(parte, larg, alt, dist)
             self.canvas.adicionar_item(parte, img, x, y)
@@ -735,31 +727,24 @@ class RetratoFalado:
             messagebox.showerror("Erro", f"Erro ao carregar {parte}:\n{e}")
 
     def _posicao_inicial(self, parte, larg, alt, dist):
-        """Calcula posição inicial baseada nos landmarks do JSON."""
         cx = CANVAS_W // 2
         cy = CANVAS_H // 2
 
         if self._pontos:
-            oe   = self._pontos["olho_esq"]
-            od   = self._pontos["olho_dir"]
-            nr   = self._pontos["nariz"]
-            boca = self._pontos["boca"]
+            oe    = self._pontos["olho_esq"]
+            od    = self._pontos["olho_dir"]
+            nr    = self._pontos["nariz"]
+            boca  = self._pontos["boca"]
             testa = self._pontos.get("testa", (cx, int(cy * 0.3)))
 
-            cx = (oe[0] + od[0]) // 2   # centro horizontal entre olhos
-            cy = (oe[1] + od[1]) // 2   # altura dos olhos
+            cx = (oe[0] + od[0]) // 2
+            cy = (oe[1] + od[1]) // 2
 
-            # Distância vertical entre testa e olhos (referência de escala vertical)
-            dist_v = cy - testa[1]  # ex: 285 - 161 = 124px
+            dist_v = cy - testa[1]
 
-            # Sobrancelha: fica entre a testa e os olhos (mais baixo)
-            sob_y = cy - int(dist_v * 0.42) - alt // 2
-
-            # Olhos: sobe um pouco em relação ao landmark
+            sob_y  = cy - int(dist_v * 0.42) - alt // 2
             olho_y = cy - int(dist_v * 0.18) - alt // 2
-
-            # Cabelo: posiciona acima da testa cobrindo o topo
-            cab_y = max(0, testa[1] - int(dist_v * 0.8))
+            cab_y  = max(0, testa[1] - int(dist_v * 0.8))
 
             return {
                 "cabelo":      (CANVAS_W // 2 - larg // 2, cab_y),
@@ -769,7 +754,6 @@ class RetratoFalado:
                 "boca":        (boca[0] - larg // 2, boca[1] - alt // 2),
             }.get(parte, (cx - larg // 2, cy - alt // 2))
 
-        # Sem landmarks: posiciona proporcionalmente no canvas
         return {
             "cabelo":      (cx - larg // 2, 0),
             "sobrancelha": (cx - larg // 2, int(CANVAS_H * 0.28) - alt),
@@ -789,7 +773,6 @@ class RetratoFalado:
         comp = self.canvas.exportar()
         self._composicao_atual = comp
 
-        # Janela de preview
         win = tk.Toplevel(self.root)
         win.title("Retrato Gerado")
         win.configure(bg="#0f172a")
@@ -834,17 +817,16 @@ class RetratoFalado:
                 "Coloque o arquivo na mesma pasta que main.py."
             )
             return
- 
+
         retrato = self.canvas.exportar()
- 
+
         if not hasattr(self, "_reconhecedor"):
             messagebox.showinfo(
                 "Aguarde",
                 "Carregando base de dados LFW...\nIsso pode levar alguns segundos."
             )
-            # carregar_database() agora retorna 3 valores
             self._reconhecedor, self._nomes_db, self._fotos_db = carregar_database()
- 
+
         top5 = buscar_similares(
             retrato,
             self._reconhecedor,
@@ -852,57 +834,51 @@ class RetratoFalado:
             self._fotos_db,
         )
         self._exibir_ranking(top5)
+
     def _exibir_ranking(self, top5):
-        """
-        top5: lista de dicts com chaves "nome", "similaridade", "foto"
-        """
+        """top5: lista de dicts com chaves nome, similaridade, foto"""
         win = tk.Toplevel(self.root)
         win.title("Suspeitos Encontrados")
         win.configure(bg="#0f172a")
         win.resizable(False, False)
- 
+
         tk.Label(
             win,
             text="🔍  Top 5 Suspeitos Mais Parecidos",
             font=("Segoe UI", 13, "bold"),
             bg="#0f172a", fg="white",
         ).pack(pady=(16, 8))
- 
+
         for i, resultado in enumerate(top5):
             nome = resultado["nome"]
             sim  = resultado["similaridade"]
-            foto = resultado.get("foto")          # caminho direto da LFW
- 
+            foto = resultado.get("foto")
+
             frame = tk.Frame(win, bg="#1e293b")
             frame.pack(fill="x", padx=20, pady=4)
- 
-            # ── Foto da pessoa
+
             if foto and os.path.exists(foto):
                 try:
                     img   = Image.open(foto).resize((56, 56), Image.LANCZOS)
                     photo = ImageTk.PhotoImage(img)
                     lbl   = tk.Label(frame, image=photo, bg="#1e293b")
-                    lbl.image = photo          # evita garbage collection
+                    lbl.image = photo
                     lbl.pack(side="left", padx=10, pady=8)
                 except Exception:
                     pass
             else:
-                # placeholder cinza se não houver foto
                 tk.Label(
                     frame, text="👤", font=("Segoe UI", 24),
                     bg="#1e293b", fg="#334155", width=3
                 ).pack(side="left", padx=10, pady=8)
- 
-            # ── Nome (underscores → espaços)
-            nome_display = nome.replace("_", " ")
+
             tk.Label(
                 frame,
-                text=f"#{i+1}  {nome_display}",
+                text=f"#{i+1}  {nome.replace('_', ' ')}",
                 font=("Segoe UI", 11, "bold"),
                 bg="#1e293b", fg="white",
             ).pack(side="left", padx=8)
- 
-            # ── Porcentagem de similaridade
+
             cor = "#10b981" if sim >= 60 else "#f59e0b" if sim >= 30 else "#ef4444"
             tk.Label(
                 frame,
@@ -910,7 +886,7 @@ class RetratoFalado:
                 font=("Segoe UI", 12, "bold"),
                 bg="#1e293b", fg=cor,
             ).pack(side="right", padx=16)
- 
+
         tk.Button(
             win,
             text="Fechar",
@@ -926,6 +902,7 @@ class RetratoFalado:
         self._composicao_atual = None
         for painel in self.paineis.values():
             painel.resetar()
+
 # ─────────────────────────────────────────
 # EXECUÇÃO
 # ─────────────────────────────────────────

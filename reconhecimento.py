@@ -1,25 +1,3 @@
-"""
-reconhecimento.py — Módulo de Reconhecimento Facial
-=====================================================
-Etapas 3, 5 e 6 do Projeto A3 — Computação Gráfica e Realidade Virtual
-
-Base: LFW (lfw-deepfunneled)
-Estrutura esperada:
-    lfw-deepfunneled/
-        lfw-deepfunneled/
-            George_W_Bush/
-                George_W_Bush_0001.jpg
-                ...
-            Arnold_Schwarzenegger/
-                ...
-
-Fluxo:
-    1. Pré-processamento (escala de cinza, Haar Cascade, normalização)
-    2. Extração de características (LBPH)
-    3. Comparação com base LFW
-    4. Retorna top 5 com nome e % de similaridade
-"""
-
 import os
 import glob
 import cv2
@@ -30,10 +8,10 @@ from PIL import Image
 # CONFIGURAÇÕES
 # ─────────────────────────────────────────
 
-BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
-LFW_DIR    = os.path.join(BASE_DIR, "lfw-deepfunneled")
-FACE_SIZE  = (100, 100)
-MAX_PESSOAS = 500   # limita pessoas carregadas (cada pessoa pode ter várias fotos)
+BASE_DIR    = os.path.dirname(os.path.abspath(__file__))
+LFW_DIR     = os.path.join(BASE_DIR, "lfw-deepfunneled")
+FACE_SIZE   = (100, 100)
+MAX_PESSOAS = 1000  # mais pessoas = mais variedade nos resultados
 
 HAAR_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
 
@@ -151,6 +129,7 @@ def buscar_similares(
 
     # Extrai histograma do retrato (vetor 1D)
     hist_retrato = _histograma_lbph(face_retrato).flatten()
+    n = len(hist_retrato)
 
     # Coleta histogramas internos do LBPH por label
     histogramas_por_label = {}
@@ -160,25 +139,24 @@ def buscar_similares(
     for hist, lbl in zip(hist_list, label_list):
         lbl = int(lbl)
         h   = np.array(hist).flatten().astype(np.float32)
+        # Garante mesmo tamanho
+        if len(h) != n:
+            h = np.interp(
+                np.linspace(0, 1, n),
+                np.linspace(0, 1, len(h)),
+                h
+            ).astype(np.float32)
         if lbl not in histogramas_por_label:
             histogramas_por_label[lbl] = []
         histogramas_por_label[lbl].append(h)
 
-    # Histograma médio por pessoa (garante mesmo tamanho via resize)
-    n = len(hist_retrato)
-    hist_medios = {}
-    for lbl, hists in histogramas_por_label.items():
-        medio = np.mean(hists, axis=0).flatten().astype(np.float32)
-        # Redimensiona se tamanho diferir (segurança extra)
-        if len(medio) != n:
-            medio = np.interp(
-                np.linspace(0, 1, n),
-                np.linspace(0, 1, len(medio)),
-                medio
-            ).astype(np.float32)
-        hist_medios[lbl] = medio
+    # Histograma médio por pessoa
+    hist_medios = {
+        lbl: np.mean(hists, axis=0).astype(np.float32)
+        for lbl, hists in histogramas_por_label.items()
+    }
 
-    # Compara usando distância euclidiana (evita problema de shape do compareHist)
+    # Compara usando distância euclidiana
     resultados = []
     for lbl, hist_db in hist_medios.items():
         dist = float(np.linalg.norm(hist_retrato - hist_db))
@@ -188,18 +166,17 @@ def buscar_similares(
     resultados.sort(key=lambda x: x[1])
     top = resultados[:top_n]
 
-    # Normaliza distâncias para ranking relativo (0–100%)
-    dists = [d for _, d in top]
-    d_min, d_max = min(dists), max(dists)
-    intervalo = d_max - d_min if d_max > d_min else 1.0
+    # Similaridade ABSOLUTA: usa a distribuição de todas as distâncias como referência
+    # Assim o #1 não será sempre 100% — reflete a similaridade real
+    todas_dists = np.array([d for _, d in resultados], dtype=np.float32)
+    d_ref_max = np.percentile(todas_dists, 75)  # 75% das piores distâncias como teto
 
     saida = []
     for lbl, dist in top:
-        # Invertido: menor distância = maior similaridade
-        sim  = round(100.0 * (1.0 - (dist - d_min) / intervalo), 1)
+        # Quanto menor a distância em relação ao teto, maior a similaridade
+        sim = round(max(0.0, 100.0 * (1.0 - dist / d_ref_max)), 1)
         nome = nomes_db.get(lbl, f"ID_{lbl}")
 
-        # Pega a primeira foto disponível
         foto = None
         if fotos_db and lbl in fotos_db and fotos_db[lbl]:
             foto = fotos_db[lbl][0]
