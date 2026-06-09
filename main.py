@@ -1,13 +1,3 @@
-"""
-main.py — Retrato Falado
-=========================
-Interface com setas para navegar entre componentes.
-Posicionamento automático por landmarks + drag & resize manual.
-
-Execução:
-    py -3.11 main.py
-"""
-
 import tkinter as tk
 from tkinter import messagebox
 from PIL import Image, ImageTk, ImageDraw, ImageFilter
@@ -17,9 +7,7 @@ import cv2
 import numpy as np
 import mediapipe as mp
 
-# ─────────────────────────────────────────
 # CONFIGURAÇÕES
-# ─────────────────────────────────────────
 
 CANVAS_W   = 550
 CANVAS_H   = 600
@@ -46,9 +34,7 @@ FATORES_ESCALA = {
     "boca":        1.2,
 }
 
-# ─────────────────────────────────────────
 # COLOR TRANSFER
-# ─────────────────────────────────────────
 
 def color_transfer(componente_pil, rosto_pil):
     """
@@ -105,38 +91,23 @@ def color_transfer(componente_pil, rosto_pil):
     return resultado_pil
 
 
-# ─────────────────────────────────────────
 # FUSÃO DE CAMADAS — FEATHER DE BORDAS
-# ─────────────────────────────────────────
 
 def feather_bordas(img_pil, raio=6):
-    """
-    Suaviza as bordas do canal alpha do componente (feathering).
-    Reduz descontinuidades visuais na fusão de camadas entre
-    componentes de origens diferentes.
-    Etapa 2 do projeto: fusão de camadas.
-    """
     img = img_pil.convert("RGBA")
     r, g, b, alpha = img.split()
 
     alpha_np = np.array(alpha, dtype=np.float32)
 
-    # Erosão suave: recua ligeiramente a borda visível
-    kernel   = np.ones((raio, raio), np.uint8)
-    alpha_er = cv2.erode(alpha_np, kernel, iterations=1)
-
-    # Gaussian blur: cria gradiente suave na transição
+    # Só blur gaussiano — sem erosão para não cortar pixels visíveis
     ksize      = raio * 2 + 1
-    alpha_blur = cv2.GaussianBlur(alpha_er, (ksize, ksize), raio / 2)
+    alpha_blur = cv2.GaussianBlur(alpha_np, (ksize, ksize), raio / 3)
 
     alpha_blur = np.clip(alpha_blur, 0, 255).astype(np.uint8)
     img.putalpha(Image.fromarray(alpha_blur))
     return img
 
-
-# ─────────────────────────────────────────
 # MEDIAPIPE
-# ─────────────────────────────────────────
 
 face_mesh = mp.solutions.face_mesh.FaceMesh(
     static_image_mode=True,
@@ -167,9 +138,7 @@ def detectar_landmarks(img_pil):
         pts[nome] = (int(lm.x * w), int(lm.y * h))
     return pts
 
-# ─────────────────────────────────────────
 # CARREGAR ARQUIVOS
-# ─────────────────────────────────────────
 
 def listar_imagens(pasta):
     if not os.path.isdir(pasta):
@@ -190,9 +159,7 @@ def carregar_banco(genero):
         )
     return banco
 
-# ─────────────────────────────────────────
 # ITEM ARRASTÁVEL
-# ─────────────────────────────────────────
 
 HANDLE_R = 8
 
@@ -295,9 +262,7 @@ class ItemCanvas:
         return self.orig.resize((max(1, self.w), max(1, self.h)),
                                 Image.LANCZOS), self.x, self.y
 
-# ─────────────────────────────────────────
 # CANVAS
-# ─────────────────────────────────────────
 
 class CanvasRetrato(tk.Canvas):
     def __init__(self, parent, **kw):
@@ -359,7 +324,7 @@ class CanvasRetrato(tk.Canvas):
         self.delete("all")
 
     def exportar(self):
-        comp = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+        comp = Image.new("RGBA", (CANVAS_W, CANVAS_H), (30, 41, 59, 255))
         if self._rosto_pil:
             rosto = self._rosto_pil.convert("RGBA")
             comp.paste(rosto, (0, 0), rosto)
@@ -371,9 +336,7 @@ class CanvasRetrato(tk.Canvas):
                 comp.paste(img, (x, y), img)
         return comp
 
-# ─────────────────────────────────────────
 # PAINEL DE SELEÇÃO (uma linha por parte)
-# ─────────────────────────────────────────
 
 class PainelParte(tk.Frame):
     """Uma linha com ← preview → contador para uma parte do rosto."""
@@ -491,9 +454,7 @@ class PainelParte(tk.Frame):
         self._preview_lbl.image = None
         self._contador.config(text=f"—/{len(self.imagens)}")
 
-# ─────────────────────────────────────────
 # INTERFACE PRINCIPAL
-# ─────────────────────────────────────────
 
 class RetratoFalado:
     def __init__(self, root):
@@ -511,7 +472,7 @@ class RetratoFalado:
         self._build_ui()
         self._carregar_genero()
 
-    # ─── UI ──────────────────────────────
+    # UI 
 
     def _build_ui(self):
         tk.Label(
@@ -607,7 +568,7 @@ class RetratoFalado:
                 activebackground=cor, activeforeground="white"
             ).pack(side="left", padx=8)
 
-    # ─── Carregar gênero ─────────────────
+    # Carregar gênero 
 
     def _carregar_genero(self):
         for w in self.frame_paineis.winfo_children():
@@ -629,7 +590,7 @@ class RetratoFalado:
             self.paineis[parte] = painel
             tk.Frame(self.frame_paineis, bg="#1e293b", height=1).pack(fill="x")
 
-    # ─── Callback ao mudar componente ────
+    # Callback ao mudar componente
 
     def _on_componente_change(self, parte, caminho):
         if caminho is None:
@@ -762,7 +723,7 @@ class RetratoFalado:
             "boca":        (cx - larg // 2, int(CANVAS_H * 0.65) - alt // 2),
         }.get(parte, (cx - larg // 2, cy - alt // 2))
 
-    # ─── Botões ───────────────────────────
+    # Botões 
 
     def _gerar(self):
         if self.canvas._rosto_pil is None:
@@ -801,7 +762,9 @@ class RetratoFalado:
         existentes = glob.glob(os.path.join(OUTPUT_DIR, "retrato_*.png"))
         numero     = len(existentes) + 1
         nome       = os.path.join(OUTPUT_DIR, f"retrato_{numero:03d}.png")
-        self._composicao_atual.convert("RGB").save(nome)
+        fundo = Image.new("RGB", self._composicao_atual.size, (255, 255, 255))
+        fundo.paste(self._composicao_atual, mask=self._composicao_atual.split()[3])
+        fundo.save(nome)
         messagebox.showinfo("Salvo", f"Retrato salvo em:\n{nome}")
 
     def _buscar(self):
@@ -903,9 +866,7 @@ class RetratoFalado:
         for painel in self.paineis.values():
             painel.resetar()
 
-# ─────────────────────────────────────────
-# EXECUÇÃO
-# ─────────────────────────────────────────
+# Execução do sistema
 
 if __name__ == "__main__":
     root = tk.Tk()

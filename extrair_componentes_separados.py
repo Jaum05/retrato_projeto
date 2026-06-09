@@ -1,25 +1,3 @@
-"""
-extrair_componentes_separado.py
-================================
-Extrai componentes faciais (olhos, nariz, boca, sobrancelha, cabelo)
-separando corretamente por gênero.
-
-Lê as listas geradas pelo classificar_genero_e_separar.py:
-    rostos_masculino.txt
-    rostos_feminino.txt
-
-Salva cada componente APENAS na pasta do gênero correto:
-    componentes/masculino/<parte>/
-    componentes/feminino/<parte>/
-
-Também extrai os rostos base separados por gênero em:
-    faces/masculino/
-    faces/feminino/
-
-Como usar:
-    py -3.11 extrair_componentes_separado.py
-"""
-
 import os
 import glob
 import json

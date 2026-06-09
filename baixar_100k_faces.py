@@ -1,18 +1,3 @@
-"""
-baixar_100k_faces.py
-=====================
-Baixa rostos sintéticos frontais do site 100k-faces.
-Esses rostos são gerados por IA (StyleGAN), sempre frontais
-e com iluminação uniforme — ideais para extrair componentes limpos.
-
-Como usar:
-    py -3.11 baixar_100k_faces.py
-
-Resultado:
-    Pasta "rostos_100k/" com os JPGs baixados.
-    Depois rode: py -3.11 extrair_componentes_100k.py
-"""
-
 import requests
 import os
 import time

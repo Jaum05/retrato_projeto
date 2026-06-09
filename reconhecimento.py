@@ -4,9 +4,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-# ─────────────────────────────────────────
 # CONFIGURAÇÕES
-# ─────────────────────────────────────────
 
 BASE_DIR    = os.path.dirname(os.path.abspath(__file__))
 LFW_DIR     = os.path.join(BASE_DIR, "lfw-deepfunneled")
@@ -16,13 +14,11 @@ MAX_PESSOAS = 1000  # mais pessoas = mais variedade nos resultados
 HAAR_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
 
 
-# ─────────────────────────────────────────
 # ETAPA 3 — PRÉ-PROCESSAMENTO
-# ─────────────────────────────────────────
 
 def preprocessar(img_pil: Image.Image) -> np.ndarray:
     """
-    Converte PIL → escala de cinza → Haar Cascade → normaliza 100x100.
+    Converte PIL> escala de cinza> Haar Cascade > normaliza 100x100.
     Fallback para imagem inteira se nenhuma face for detectada.
     """
     img_bgr = cv2.cvtColor(np.array(img_pil.convert("RGB")), cv2.COLOR_RGB2BGR)
@@ -43,20 +39,9 @@ def preprocessar(img_pil: Image.Image) -> np.ndarray:
     return face
 
 
-# ─────────────────────────────────────────
 # ETAPA 4+5 — CARREGAR LFW E TREINAR LBPH
-# ─────────────────────────────────────────
 
 def carregar_database():
-    """
-    Lê subpastas da LFW (cada subpasta = uma pessoa), pré-processa
-    as fotos e treina o reconhecedor LBPH.
-
-    Retorna:
-        reconhecedor : LBPHFaceRecognizer treinado
-        nomes_db     : dict {label_int: nome_pessoa}
-        fotos_db     : dict {label_int: [caminhos das fotos]}
-    """
     if not os.path.isdir(LFW_DIR):
         raise FileNotFoundError(
             f"Pasta LFW não encontrada em '{LFW_DIR}'.\n"
@@ -107,9 +92,7 @@ def carregar_database():
     return reconhecedor, nomes_db, fotos_db
 
 
-# ─────────────────────────────────────────
 # ETAPA 6 — RECONHECIMENTO (TOP 5)
-# ─────────────────────────────────────────
 
 def buscar_similares(
     retrato_pil: Image.Image,
@@ -118,13 +101,6 @@ def buscar_similares(
     fotos_db: dict = None,
     top_n: int = 5,
 ) -> list:
-    """
-    Compara o retrato falado com a base LFW e retorna os top_n
-    suspeitos mais parecidos.
-
-    Retorna lista de dicts:
-        [{"nome": str, "similaridade": float, "foto": str|None}, ...]
-    """
     face_retrato = preprocessar(retrato_pil)
 
     # Extrai histograma do retrato (vetor 1D)
@@ -187,12 +163,9 @@ def buscar_similares(
     return saida
 
 
-# ─────────────────────────────────────────
 # EXTRAÇÃO DE HISTOGRAMA LBP
-# ─────────────────────────────────────────
 
 def _histograma_lbph(face_gray: np.ndarray) -> np.ndarray:
-    """Extrai histograma LBP concatenado por célula (replica cálculo do OpenCV)."""
     radius = 1; neighbors = 8; grid_x = 8; grid_y = 8
     h, w   = face_gray.shape
     lbp    = np.zeros_like(face_gray, dtype=np.uint8)
@@ -226,9 +199,7 @@ def _histograma_lbph(face_gray: np.ndarray) -> np.ndarray:
     return np.concatenate(hists).flatten().astype(np.float32)
 
 
-# ─────────────────────────────────────────
 # TESTE RÁPIDO
-# ─────────────────────────────────────────
 
 if __name__ == "__main__":
     print("=== Teste reconhecimento.py (LFW) ===\n")

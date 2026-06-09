@@ -1,23 +1,3 @@
-"""
-classificar_genero_e_separar.py
-================================
-1. Classifica os rostos em rostos_100k/ por gênero usando DeepFace
-2. Filtra rostos com óculos via OpenCV Haar Cascade
-3. Salva dois arquivos de lista:
-       rostos_masculino.txt
-       rostos_feminino.txt
-4. Chama extrair_componentes_100k.py passando as listas separadas
-
-NÃO usa mediapipe neste script — evita conflitos de dependência.
-A extração usa o mediapipe já funcionando no extrair_componentes_100k.py.
-
-Dependências:
-    pip install deepface tf-keras opencv-python pillow
-
-Como usar:
-    py -3.11 classificar_genero_e_separar.py
-"""
-
 import os
 import sys
 import glob
@@ -38,18 +18,6 @@ LISTA_FEMININO    = "rostos_feminino.txt"
 # ─────────────────────────────────────────
 
 def tem_oculos(caminho):
-    """
-    Detecta óculos combinando duas técnicas:
-
-    1. Detecção de bordas horizontais na região dos olhos —
-       armações de óculos criam linhas horizontais retas fortes
-       que não aparecem em rostos sem óculos.
-
-    2. Análise de pixels escuros contínuos na faixa dos olhos —
-       a armação forma uma barra escura contínua entre os dois olhos.
-
-    Calibrado para rostos sintéticos do thispersondoesnotexist.
-    """
     img = cv2.imread(caminho)
     if img is None:
         return False
